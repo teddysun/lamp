@@ -4,7 +4,7 @@
 #
 # Supported OS:
 #   - Enterprise Linux 8/9/10 (CentOS Stream, RHEL, Rocky Linux, AlmaLinux, Oracle Linux)
-#   - Debian 11/12/13
+#   - Debian 12/13
 #   - Ubuntu 22.04/24.04
 #
 # Copyright (C) 2013 - 2026 Teddysun <i@teddysun.com>
@@ -1011,7 +1011,7 @@ _check_os_support() {
         is_rhel="true"
     fi
     if _check_sys debian; then
-        for ver in 11 12 13; do
+        for ver in 12 13; do
             get_debianversion "${ver}" && supported="true" && break
         done
     fi
@@ -1021,7 +1021,7 @@ _check_os_support() {
         done
     fi
 
-    [[ "${supported}" == "false" ]] && _error "Unsupported OS. Please use Enterprise Linux 8+, Debian 11+, or Ubuntu 22.04+"
+    [[ "${supported}" == "false" ]] && _error "Unsupported OS. Please use Enterprise Linux 8+, Debian 12+, or Ubuntu 22.04+"
 
 }
 
