@@ -426,9 +426,10 @@ select_php_version() {
     _info "$(_green "5"). PHP 8.3"
     _info "$(_green "6"). PHP 8.4"
     _info "$(_green "7"). PHP 8.5"
+    _info "$(_green "8"). PHP 8.6"
     while true; do
-        read -r -p "[$(date)] [INFO] Please input a number (Default: 6): " choice
-        choice="${choice:-6}"
+        read -r -p "[$(date)] [INFO] Please input a number (Default: 7): " choice
+        choice="${choice:-7}"
         case "${choice}" in
             1) php_ver="7.4"; return 0 ;;
             2) php_ver="8.0"; return 0 ;;
@@ -437,7 +438,8 @@ select_php_version() {
             5) php_ver="8.3"; return 0 ;;
             6) php_ver="8.4"; return 0 ;;
             7) php_ver="8.5"; return 0 ;;
-            *) _warn "Invalid input. Please enter 1-7" ;;
+            8) php_ver="8.6"; return 0 ;;
+            *) _warn "Invalid input. Please enter 1-8" ;;
         esac
     done
 }
