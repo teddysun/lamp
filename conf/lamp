@@ -6,7 +6,7 @@
 # Supported OS:
 #   - Enterprise Linux 8/9/10 (CentOS Stream, RHEL, Rocky Linux, AlmaLinux, Oracle Linux)
 #   - Debian 12/13
-#   - Ubuntu 22.04/24.04
+#   - Ubuntu 22.04/24.04/26.04
 #
 # Copyright (C) 2013 - 2026 Teddysun <i@teddysun.com>
 set -uo pipefail

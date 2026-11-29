@@ -5,7 +5,7 @@
 # Supported OS:
 #   - Enterprise Linux 8/9/10 (CentOS Stream, RHEL, Rocky Linux, AlmaLinux, Oracle Linux)
 #   - Debian 12/13
-#   - Ubuntu 22.04/24.04
+#   - Ubuntu 22.04/24.04/26.04
 #
 # Copyright (C) 2013 - 2026 Teddysun <i@teddysun.com>
 set -uo pipefail
@@ -653,13 +653,10 @@ configure_php_rhel() {
 configure_php_deb() {
     local php_ver="$1"
 
-    # Add PHP repository
-    if _check_sys debian; then
-        _error_detect curl -fsSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
-    elif _check_sys ubuntu; then
-        _error_detect add-apt-repository -y ppa:ondrej/php
-    fi
+    # Add PHP repository (sury.org, shared by Debian and Ubuntu)
+    _error_detect curl -fsSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+    _error_detect dpkg -i /tmp/debsuryorg-archive-keyring.deb
+    echo "deb [signed-by=/usr/share/keyrings/debsuryorg-archive-keyring.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
 
     _update_package_cache
 
@@ -1006,7 +1003,7 @@ _check_os_support() {
         done
     fi
     if _check_sys ubuntu; then
-        for ver in 22.04 24.04; do
+        for ver in 22.04 24.04 26.04; do
             get_ubuntuversion "${ver}" && supported="true" && break
         done
     fi
