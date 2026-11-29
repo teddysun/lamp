@@ -392,6 +392,13 @@ configure_journald() {
 select_mariadb_version() {
     local choice
 
+    # MariaDB 11.8 is the only version providing packages for Ubuntu 26.04
+    if _check_sys ubuntu && get_ubuntuversion 26.04; then
+        mariadb_ver="11.8"
+        _info "Only MariaDB $(_green "11.8") is available on Ubuntu 26.04, selected automatically"
+        return 0
+    fi
+
     _info "Please choose a MariaDB version:"
     _info "$(_green "1"). MariaDB 10.11"
     _info "$(_green "2"). MariaDB 11.4"
