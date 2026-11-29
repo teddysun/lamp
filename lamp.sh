@@ -9,7 +9,6 @@
 #
 # Copyright (C) 2013 - 2026 Teddysun <i@teddysun.com>
 set -uo pipefail
-shopt -s inherit_errexit 2>/dev/null || true
 trap _exit_handler INT QUIT TERM
 
 #==============================================================================
@@ -17,7 +16,6 @@ trap _exit_handler INT QUIT TERM
 #==============================================================================
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly SCRIPT_DIR
-readonly DEFAULT_DB_PASS="Teddysun.com"
 readonly LOG_FILE="/var/log/lamp-install.log"
 
 # Package manager type
@@ -65,12 +63,11 @@ _exists() {
     command -v "$1" &>/dev/null
 }
 
-# Execute command with error detection
+# Execute command with error detection (no eval; takes command and args directly)
 _error_detect() {
-    local cmd="$1"
-    _info "Executing: ${cmd}"
-    if ! eval "${cmd}" >>"${LOG_FILE}" 2>&1; then
-        _error "Command failed: ${cmd}"
+    _info "Executing: $*"
+    if ! "$@" >>"${LOG_FILE}" 2>&1; then
+        _error "Command failed: $*"
     fi
 }
 
@@ -79,6 +76,14 @@ _version_ge() {
     local ver1="$1"
     local ver2="$2"
     printf '%s\n%s\n' "${ver1}" "${ver2}" | sort -rV | head -n1 | grep -qx "${ver1}"
+}
+
+# Escape a string for safe use inside single-quoted SQL literals
+_sql_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\'/\'\'}"
+    printf '%s' "${s}"
 }
 
 # Detect and set package manager type
@@ -96,10 +101,10 @@ _detect_package_manager() {
 _update_package_cache() {
     case "${PM_TYPE}" in
         dnf)
-            _error_detect "dnf makecache"
+            _error_detect dnf makecache
             ;;
         apt)
-            _error_detect "apt-get update"
+            _error_detect apt-get update
             ;;
     esac
 }
@@ -227,41 +232,30 @@ set_rhel_inputrc() {
     local ver="$1"
     if [[ "${ver}" =~ ^(9|10)$ ]]; then
         if ! grep -q "set enable-bracketed-paste off" /etc/inputrc 2>/dev/null; then
-            _error_detect "echo 'set enable-bracketed-paste off' >> /etc/inputrc"
+            echo 'set enable-bracketed-paste off' >> /etc/inputrc
         fi
     fi
 }
 
 initialize_rhel() {
-    local rhel_ver=""
-
-    for ver in 8 9 10; do
-        if get_rhelversion "${ver}"; then
-            rhel_ver="${ver}"
-            break
-        fi
-    done
-
-    [[ -z "${rhel_ver}" ]] && _error "Unsupported RHEL version"
-
     _info "Detected RHEL version: ${rhel_ver}"
 
     # Install EPEL
-    _error_detect "dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-${rhel_ver}.noarch.rpm"
+    _error_detect dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${rhel_ver}.noarch.rpm"
 
     # Enable CodeReady Builder repository
     if _exists "subscription-manager"; then
-        _error_detect "subscription-manager repos --enable codeready-builder-for-rhel-${rhel_ver}-$(uname -m)-rpms"
+        _error_detect subscription-manager repos --enable "codeready-builder-for-rhel-${rhel_ver}-$(uname -m)-rpms"
     elif [[ -s "/etc/yum.repos.d/oracle-linux-ol${rhel_ver}.repo" ]]; then
-        _error_detect "dnf config-manager --set-enabled ol${rhel_ver}_codeready_builder"
+        _error_detect dnf config-manager --set-enabled "ol${rhel_ver}_codeready_builder"
     else
-        _error_detect "dnf config-manager --set-enabled $(get_rhel_extra_repo "${rhel_ver}")"
+        _error_detect dnf config-manager --set-enabled "$(get_rhel_extra_repo "${rhel_ver}")"
     fi
 
     set_rhel_inputrc "${rhel_ver}"
 
     # Install custom repository
-    _error_detect "dnf install -y https://dl.lamp.sh/linux/rhel/el${rhel_ver}/x86_64/teddysun-release-1.0-1.el${rhel_ver}.noarch.rpm"
+    _error_detect dnf install -y "https://dl.lamp.sh/linux/rhel/el${rhel_ver}/x86_64/teddysun-release-1.0-1.el${rhel_ver}.noarch.rpm"
 
     # Update cache and install base packages
     _update_package_cache
@@ -271,7 +265,7 @@ initialize_rhel() {
     # Disable SELinux
     if [[ -s "/etc/selinux/config" ]] && grep -q 'SELINUX=enforcing' /etc/selinux/config; then
         sed -i 's/^SELINUX=.*/SELINUX=disabled/g' /etc/selinux/config
-        setenforce 0 2>/dev/null || true
+        setenforce 0 2>/dev/null
         _info "SELinux disabled"
     fi
 
@@ -285,12 +279,12 @@ initialize_rhel() {
     if systemctl is-active --quiet firewalld 2>/dev/null; then
         local default_zone
         default_zone=$(firewall-cmd --get-default-zone)
-        firewall-cmd --permanent --add-service=https --zone="${default_zone}" &>/dev/null || true
-        firewall-cmd --permanent --add-service=http --zone="${default_zone}" &>/dev/null || true
-        firewall-cmd --permanent --zone="${default_zone}" --add-port=443/udp &>/dev/null || true
-        firewall-cmd --reload &>/dev/null || true
-        sed -i 's/AllowZoneDrifting=yes/AllowZoneDrifting=no/' /etc/firewalld/firewalld.conf 2>/dev/null || true
-        _error_detect "systemctl restart firewalld"
+        firewall-cmd --permanent --add-service=https --zone="${default_zone}" &>/dev/null
+        firewall-cmd --permanent --add-service=http --zone="${default_zone}" &>/dev/null
+        firewall-cmd --permanent --zone="${default_zone}" --add-port=443/udp &>/dev/null
+        firewall-cmd --reload &>/dev/null
+        sed -i 's/AllowZoneDrifting=yes/AllowZoneDrifting=no/' /etc/firewalld/firewalld.conf 2>/dev/null
+        _error_detect systemctl restart firewalld
         _info "Firewall configuration completed"
     else
         _warn "firewalld is not running, skipping firewall configuration"
@@ -305,11 +299,11 @@ initialize_deb() {
     install_packages "lsb-release" "ca-certificates" "curl" "gnupg"
     install_packages "vim" "nano" "tar" "zip" "unzip" "net-tools" "screen" "git" "virt-what" "wget" "mtr" "traceroute" "iftop" "htop" "jq" "tree"
 
-    # Configure UFW
-    if ufw status &>/dev/null; then
-        _error_detect "ufw allow http"
-        _error_detect "ufw allow https"
-        _error_detect "ufw allow 443/udp"
+    # Configure UFW (only when it is actually active)
+    if _exists ufw && ufw status 2>/dev/null | grep -qw active; then
+        _error_detect ufw allow http
+        _error_detect ufw allow https
+        _error_detect ufw allow 443/udp
     else
         _warn "ufw is not running, skipping firewall configuration"
     fi
@@ -344,6 +338,11 @@ configure_bbr() {
 
     # Backup and configure sysctl
     local sysctl_conf="/etc/sysctl.conf"
+
+    # Keep a one-time backup of the original file
+    if [[ -f "${sysctl_conf}" && ! -f "${sysctl_conf}.bak" ]]; then
+        cp -a "${sysctl_conf}" "${sysctl_conf}.bak"
+    fi
 
     # Remove old BBR settings
     if [[ -f "${sysctl_conf}" ]]; then
@@ -384,7 +383,7 @@ configure_journald() {
     sed -i 's/^#\?SystemMaxUse=.*/SystemMaxUse=16M/' "${journald_config}"
     sed -i 's/^#\?RuntimeMaxUse=.*/RuntimeMaxUse=16M/' "${journald_config}"
 
-    _error_detect "systemctl restart systemd-journald"
+    _error_detect systemctl restart systemd-journald
 }
 
 #==============================================================================
@@ -438,14 +437,24 @@ select_php_version() {
 
 read_db_password() {
     local password
+    local generated="false"
 
     _info "Please enter the MariaDB root password:"
-    read -s -r -p "[$(date)] [INFO] (Default: ${DEFAULT_DB_PASS}, password will not shown): " password
-    password="${password:-${DEFAULT_DB_PASS}}"
+    read -s -r -p "[$(date)] [INFO] (Default: random, password will not shown): " password
     echo
+    if [[ -z "${password}" ]]; then
+        password="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16 || true)"
+        generated="true"
+        _info "No password given, generated a random one."
+    fi
     db_pass="${password}"
     _info "---------------------------"
-    _info "Password: $(_red "********")"
+    if [[ "${generated}" == "true" ]]; then
+        # Show the generated password once, otherwise the user cannot log in
+        _info "Password: $(_red "${db_pass}")"
+    else
+        _info "Password: $(_red "********")"
+    fi
     _info "---------------------------"
 }
 
@@ -455,6 +464,9 @@ read_db_password() {
 setup_debian_cnf() {
     local db_pass="$1"
     [[ ! -x "/etc/mysql/debian-start" ]] && return 0
+    # Escape for my.cnf option-file parsing: backslash and single quote
+    db_pass="${db_pass//\\/\\\\}"
+    db_pass="${db_pass//\'/\'\'}"
     cat > "/etc/mysql/debian.cnf" << EOF
 # THIS FILE IS OBSOLETE. STOP USING IT IF POSSIBLE.
 [client]
@@ -487,16 +499,26 @@ configure_mariadb() {
     fi
 
     # Start MariaDB
-    _error_detect "systemctl start mariadb"
-    sleep 3
+    _error_detect systemctl start mariadb
+
+    # Wait for MariaDB to accept connections (up to 60 seconds)
+    _info "Waiting for MariaDB to be ready..."
+    local waited=0
+    until /usr/bin/mariadb-admin ping >/dev/null 2>&1; do
+        sleep 1
+        waited=$((waited + 1))
+        [[ "${waited}" -ge 60 ]] && _error "MariaDB did not become ready within 60 seconds"
+    done
 
     # Create root user with new authentication method
     _info "Create root user with new authentication method"
-    /usr/bin/mariadb -e "GRANT ALL PRIVILEGES ON *.* TO root@'127.0.0.1' IDENTIFIED BY '${db_pass}' WITH GRANT OPTION;"
-    /usr/bin/mariadb -e "GRANT ALL PRIVILEGES ON *.* TO root@'localhost' IDENTIFIED BY '${db_pass}' WITH GRANT OPTION;"
+    local db_pass_esc
+    db_pass_esc=$(_sql_escape "${db_pass}")
+    /usr/bin/mariadb -e "GRANT ALL PRIVILEGES ON *.* TO root@'127.0.0.1' IDENTIFIED BY '${db_pass_esc}' WITH GRANT OPTION;"
+    /usr/bin/mariadb -e "GRANT ALL PRIVILEGES ON *.* TO root@'localhost' IDENTIFIED BY '${db_pass_esc}' WITH GRANT OPTION;"
 
-    # Secure installation
-    /usr/bin/mariadb -uroot -p"${db_pass}" 2>/dev/null << EOF
+    # Secure installation (MYSQL_PWD keeps the password out of the process list)
+    MYSQL_PWD="${db_pass}" /usr/bin/mariadb -uroot 2>/dev/null << EOF
 drop database if exists test;
 delete from mysql.db where user='';
 delete from mysql.db where user='PUBLIC';
@@ -514,29 +536,21 @@ EOF
 # PHP Configuration
 #==============================================================================
 
-# PHP pool configuration for RHEL using associative array
+# PHP pool configuration for RHEL
 configure_php_rhel_pool() {
     local php_conf="$1"
-    
-    # Define RHEL pool settings using associative array
-    declare -A rhel_pool_settings=(
-        ["user"]="apache"
-        ["group"]="apache"
-        ["listen.acl_users"]="apache,nginx"
-    )
-    
-    # Apply settings
-    sed -i "s@^user.*@user = ${rhel_pool_settings[user]}@" "${php_conf}"
-    sed -i "s@^group.*@group = ${rhel_pool_settings[group]}@" "${php_conf}"
-    sed -i "s@^listen.acl_users.*@listen.acl_users = ${rhel_pool_settings[listen.acl_users]}@" "${php_conf}"
+
+    sed -i "s@^user.*@user = apache@" "${php_conf}"
+    sed -i "s@^group.*@group = apache@" "${php_conf}"
+    sed -i "s@^listen.acl_users.*@listen.acl_users = apache,nginx@" "${php_conf}"
     sed -i "s@^;php_value\[opcache.file_cache\].*@php_value[opcache.file_cache] = /var/lib/php/opcache@" "${php_conf}"
 }
 
-# PHP pool configuration for Debian/Ubuntu using associative array
+# PHP pool configuration for Debian/Ubuntu
 configure_php_deb_pool() {
     local php_conf="$1"
-    
-    # Define Debian pool settings using associative array
+    local key pattern
+
     declare -A deb_pool_settings=(
         ["user"]="www-data"
         ["group"]="www-data"
@@ -548,22 +562,20 @@ configure_php_deb_pool() {
         ["pm.max_spare_servers"]="35"
         ["slowlog"]="/var/log/www-slow.log"
         ["php_admin_value[error_log]"]="/var/log/www-error.log"
+        ["php_admin_flag[log_errors]"]="on"
     )
-    
-    # Apply settings
-    sed -i "s@^user.*@user = ${deb_pool_settings[user]}@" "${php_conf}"
-    sed -i "s@^group.*@group = ${deb_pool_settings[group]}@" "${php_conf}"
+
+    # Replace both commented-out (;) and active directives
+    for key in "${!deb_pool_settings[@]}"; do
+        pattern="${key//./\\.}"
+        pattern="${pattern//\[/\\[}"
+        pattern="${pattern//\]/\\]}"
+        sed -i "s@^;*${pattern}.*@${key} = ${deb_pool_settings[${key}]}@" "${php_conf}"
+    done
+
+    # Comment out listen.owner/listen.group (socket uses acl_users instead)
     sed -i "s@^listen.owner.*@;&@" "${php_conf}"
     sed -i "s@^listen.group.*@;&@" "${php_conf}"
-    sed -i "s@^;listen.acl_users.*@listen.acl_users = ${deb_pool_settings[listen.acl_users]}@" "${php_conf}"
-    sed -i "s@^;listen.allowed_clients.*@listen.allowed_clients = ${deb_pool_settings[listen.allowed_clients]}@" "${php_conf}"
-    sed -i "s@^pm.max_children.*@pm.max_children = ${deb_pool_settings[pm.max_children]}@" "${php_conf}"
-    sed -i "s@^pm.start_servers.*@pm.start_servers = ${deb_pool_settings[pm.start_servers]}@" "${php_conf}"
-    sed -i "s@^pm.min_spare_servers.*@pm.min_spare_servers = ${deb_pool_settings[pm.min_spare_servers]}@" "${php_conf}"
-    sed -i "s@^pm.max_spare_servers.*@pm.max_spare_servers = ${deb_pool_settings[pm.max_spare_servers]}@" "${php_conf}"
-    sed -i "s@^;slowlog.*@slowlog = ${deb_pool_settings[slowlog]}@" "${php_conf}"
-    sed -i "s@^;php_admin_value\[error_log\].*@php_admin_value[error_log] = ${deb_pool_settings[php_admin_value[error_log]]}@" "${php_conf}"
-    sed -i "s@^;php_admin_flag\[log_errors\].*@php_admin_flag[log_errors] = on@" "${php_conf}"
 
     cat >> "${php_conf}" << EOF
 php_value[session.save_handler] = files
@@ -573,12 +585,12 @@ php_value[opcache.file_cache]   = /var/lib/php/opcache
 EOF
 }
 
-# PHP ini configuration using associative array
+# PHP ini configuration
 configure_php_ini() {
     local php_ini="$1"
     local sock_location="$2"
-    
-    # Define php.ini settings using associative array
+    local key
+
     declare -A php_ini_settings=(
         ["disable_functions"]="passthru,exec,shell_exec,system,chroot,chgrp,chown,proc_open,proc_get_status,ini_alter,ini_restore"
         ["max_execution_time"]="300"
@@ -588,17 +600,13 @@ configure_php_ini() {
         ["expose_php"]="Off"
         ["short_open_tag"]="On"
     )
-    
-    # Apply settings
-    sed -i "s@^disable_functions.*@disable_functions = ${php_ini_settings[disable_functions]}@" "${php_ini}"
-    sed -i "s@^max_execution_time.*@max_execution_time = ${php_ini_settings[max_execution_time]}@" "${php_ini}"
-    sed -i "s@^max_input_time.*@max_input_time = ${php_ini_settings[max_input_time]}@" "${php_ini}"
-    sed -i "s@^post_max_size.*@post_max_size = ${php_ini_settings[post_max_size]}@" "${php_ini}"
-    sed -i "s@^upload_max_filesize.*@upload_max_filesize = ${php_ini_settings[upload_max_filesize]}@" "${php_ini}"
-    sed -i "s@^expose_php.*@expose_php = ${php_ini_settings[expose_php]}@" "${php_ini}"
-    sed -i "s@^short_open_tag.*@short_open_tag = ${php_ini_settings[short_open_tag]}@" "${php_ini}"
-    sed -i "s#mysqli.default_socket.*#mysqli.default_socket = ${sock_location}#" "${php_ini}"
-    sed -i "s#pdo_mysql.default_socket.*#pdo_mysql.default_socket = ${sock_location}#" "${php_ini}"
+
+    for key in "${!php_ini_settings[@]}"; do
+        sed -i "s@^;*${key}.*@${key} = ${php_ini_settings[${key}]}@" "${php_ini}"
+    done
+    # Uncomment and set the MySQL socket (stock php.ini has these commented out)
+    sed -i "s#^;\?mysqli.default_socket.*#mysqli.default_socket = ${sock_location}#" "${php_ini}"
+    sed -i "s#^;\?pdo_mysql.default_socket.*#pdo_mysql.default_socket = ${sock_location}#" "${php_ini}"
 }
 
 # Main PHP configuration dispatcher
@@ -606,7 +614,6 @@ configure_php_settings() {
     local php_conf="$1"
     local php_ini="$2"
     local sock_location="$3"
-    local is_rhel="$4"
 
     if [[ "${is_rhel}" == "true" ]]; then
         configure_php_rhel_pool "${php_conf}"
@@ -627,16 +634,10 @@ configure_php_rhel() {
     local php_ver="$1"
 
     # Install Remi repository
-    if get_rhelversion 8; then
-        _error_detect "dnf install -y https://rpms.remirepo.net/enterprise/remi-release-8.rpm"
-    elif get_rhelversion 9; then
-        _error_detect "dnf install -y https://rpms.remirepo.net/enterprise/remi-release-9.rpm"
-    elif get_rhelversion 10; then
-        _error_detect "dnf install -y https://rpms.remirepo.net/enterprise/remi-release-10.rpm"
-    fi
+    _error_detect dnf install -y "https://rpms.remirepo.net/enterprise/remi-release-${rhel_ver}.rpm"
 
-    _error_detect "dnf module reset -y php"
-    _error_detect "dnf module install -y php:remi-${php_ver}"
+    _error_detect dnf module reset -y php
+    _error_detect dnf module install -y "php:remi-${php_ver}"
 
     # Install PHP packages
     install_packages \
@@ -654,10 +655,10 @@ configure_php_deb() {
 
     # Add PHP repository
     if _check_sys debian; then
-        _error_detect "curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg"
+        _error_detect curl -fsSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
     elif _check_sys ubuntu; then
-        _error_detect "add-apt-repository -y ppa:ondrej/php"
+        _error_detect add-apt-repository -y ppa:ondrej/php
     fi
 
     _update_package_cache
@@ -678,11 +679,11 @@ configure_php_deb() {
         "php${php_ver}-yaml" "php${php_ver}-uuid"
 
     # Create PHP directories
-    _error_detect "mkdir -m770 /var/lib/php/{session,wsdlcache,opcache}"
+    _error_detect mkdir -p -m770 /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
 
     # Install Apache PHP connector
     if [[ -f "${SCRIPT_DIR}/conf/php.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/php.conf /etc/apache2/mods-available/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/php.conf" /etc/apache2/mods-available/
         pushd /etc/apache2/mods-enabled/ >/dev/null 2>&1
         ln -sf ../mods-available/php.conf php.conf
         popd >/dev/null 2>&1
@@ -692,111 +693,103 @@ configure_php_deb() {
 #==============================================================================
 # Apache Installation
 #==============================================================================
+# Create the default virtual host (shared by RHEL and Debian/Ubuntu)
+create_default_vhost() {
+    local target="$1"
+    cat > "${target}" << EOF
+<VirtualHost _default_:80>
+ServerName localhost
+DocumentRoot /data/www/default
+<Directory /data/www/default>
+    SetOutputFilter DEFLATE
+    Options FollowSymLinks
+    AllowOverride All
+    Require all granted
+    DirectoryIndex index.html index.htm index.php
+</Directory>
+</VirtualHost>
+EOF
+}
+
 install_apache_rhel() {
     # Install Apache
     install_packages "httpd" "mod_ssl" "mod_http2" "mod_md" "mod_session" "mod_lua" "pcre2"
     _info "Apache installation completed"
 
     # Create directories
-    _error_detect "mkdir -p /data/www/default"
-    _error_detect "mkdir -p /data/wwwlog"
-    _error_detect "mkdir -p /etc/httpd/conf.d/vhost"
-    _error_detect "mkdir -p /etc/httpd/ssl"
+    _error_detect mkdir -p /data/www/default
+    _error_detect mkdir -p /data/wwwlog
+    _error_detect mkdir -p /etc/httpd/conf.d/vhost
+    _error_detect mkdir -p /etc/httpd/ssl
 
     # Copy configuration files
     if [[ -f "${SCRIPT_DIR}/conf/httpd.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/httpd.conf /etc/httpd/conf/httpd.conf"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/httpd.conf" /etc/httpd/conf/httpd.conf
     fi
     if [[ -f "${SCRIPT_DIR}/conf/httpd-info.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/httpd-info.conf /etc/httpd/conf.d/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/httpd-info.conf" /etc/httpd/conf.d/
     fi
     if [[ -f "${SCRIPT_DIR}/conf/ssl_rpm.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/ssl_rpm.conf /etc/httpd/conf.d/ssl.conf"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/ssl_rpm.conf" /etc/httpd/conf.d/ssl.conf
     fi
     if [[ -f "${SCRIPT_DIR}/conf/vhosts.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/vhosts.conf /etc/httpd/conf.d/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/vhosts.conf" /etc/httpd/conf.d/
     fi
     if [[ -f "${SCRIPT_DIR}/conf/welcome.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/welcome.conf /etc/httpd/conf.d/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/welcome.conf" /etc/httpd/conf.d/
     fi
 
     # Create default virtual host
-    cat > "/etc/httpd/conf.d/vhost/_default.conf" << EOF
-<VirtualHost _default_:80>
-ServerName localhost
-DocumentRoot /data/www/default
-<Directory /data/www/default>
-    SetOutputFilter DEFLATE
-    Options FollowSymLinks
-    AllowOverride All
-    Order Deny,Allow
-    Allow from All
-    DirectoryIndex index.html index.htm index.php
-</Directory>
-</VirtualHost>
-EOF
+    create_default_vhost "/etc/httpd/conf.d/vhost/_default.conf"
 }
 
 install_apache_deb() {
     # Install Apache
     install_packages "apache2" "libapache2-mod-perl2" "libapache2-mod-md"
-    manage_apache_service "stop" "false"
-    _error_detect "a2enmod ssl http2 brotli data unique_id vhost_alias echo expires info"
-    _error_detect "a2enmod headers perl rewrite lua request md mime_magic remoteip userdir"
-    _error_detect "a2enmod auth*"
-    _error_detect "a2enmod cache*"
-    _error_detect "a2enmod dav*"
-    _error_detect "a2enmod proxy*"
-    _error_detect "a2enmod session*"
+    manage_apache_service "stop"
+    _error_detect a2enmod ssl http2 brotli data unique_id vhost_alias echo expires info
+    _error_detect a2enmod headers perl rewrite lua request md mime_magic remoteip userdir
+    _error_detect a2enmod auth*
+    _error_detect a2enmod cache*
+    _error_detect a2enmod dav*
+    _error_detect a2enmod proxy*
+    _error_detect a2enmod session*
     sed -i "s@^ServerTokens.*@ServerTokens Minimal@" "/etc/apache2/conf-available/security.conf"
     sed -i "s@^ServerSignature.*@ServerSignature Off@" "/etc/apache2/conf-available/security.conf"
     _info "Apache installation completed"
 
     # Create directories
-    _error_detect "mkdir -p /data/www/default"
-    _error_detect "mkdir -p /data/wwwlog"
-    _error_detect "mkdir -p /etc/apache2/ssl"
+    _error_detect mkdir -p /data/www/default
+    _error_detect mkdir -p /data/wwwlog
+    _error_detect mkdir -p /etc/apache2/ssl
 
     # Copy configuration files
     if [[ -f "${SCRIPT_DIR}/conf/apache2.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/apache2.conf /etc/apache2/apache2.conf"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/apache2.conf" /etc/apache2/apache2.conf
     fi
     if [[ -f "${SCRIPT_DIR}/conf/ssl_deb.conf" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/ssl_deb.conf /etc/apache2/mods-available/ssl.conf"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/ssl_deb.conf" /etc/apache2/mods-available/ssl.conf
     fi
 
     # Create default virtual host
-    cat > "/etc/apache2/sites-available/000-default.conf" << EOF
-<VirtualHost _default_:80>
-ServerName localhost
-DocumentRoot /data/www/default
-<Directory /data/www/default>
-    SetOutputFilter DEFLATE
-    Options FollowSymLinks
-    AllowOverride All
-    Order Deny,Allow
-    Allow from All
-    DirectoryIndex index.html index.htm index.php
-</Directory>
-</VirtualHost>
-EOF
+    create_default_vhost "/etc/apache2/sites-available/000-default.conf"
 }
 
 # Unified package installation function
 # Usage: install_packages "pkg1" "pkg2" ...
 install_packages() {
     local packages=("$@")
-    
+
     if [[ ${#packages[@]} -eq 0 ]]; then
         return 0
     fi
-    
+
     case "${PM_TYPE}" in
         dnf)
-            _error_detect "dnf install -y ${packages[*]}"
+            _error_detect dnf install -y "${packages[@]}"
             ;;
         apt)
-            _error_detect "DEBIAN_FRONTEND=noninteractive apt-get install -y ${packages[*]}"
+            _error_detect env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
             ;;
         *)
             _error "Unknown package manager: ${PM_TYPE}"
@@ -805,22 +798,21 @@ install_packages() {
 }
 
 # Unified Apache service management
-# Usage: manage_apache_service <action> [is_rhel]
+# Usage: manage_apache_service <action>
 # action: start, stop, restart, enable, status
 manage_apache_service() {
     local action="$1"
-    local is_rhel="${2:-false}"
     local service_name
-    
+
     if [[ "${is_rhel}" == "true" ]]; then
         service_name="httpd"
     else
         service_name="apache2"
     fi
-    
+
     case "${action}" in
         start|stop|restart|enable)
-            _error_detect "systemctl ${action} ${service_name}"
+            _error_detect systemctl "${action}" "${service_name}"
             ;;
         status)
             _info "systemctl --no-pager -l status ${service_name}"
@@ -833,8 +825,6 @@ manage_apache_service() {
 }
 
 install_apache() {
-    local is_rhel="$1"
-
     if [[ "${is_rhel}" == "true" ]]; then
         install_apache_rhel
     else
@@ -843,16 +833,16 @@ install_apache() {
 
     # Copy default files
     if [[ -f "${SCRIPT_DIR}/conf/favicon.ico" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/favicon.ico /data/www/default/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/favicon.ico" /data/www/default/
     fi
     if [[ -f "${SCRIPT_DIR}/conf/index.html" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/index.html /data/www/default/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/index.html" /data/www/default/
     fi
     if [[ -f "${SCRIPT_DIR}/conf/lamp.png" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/lamp.png /data/www/default/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/lamp.png" /data/www/default/
     fi
     if [[ -f "${SCRIPT_DIR}/conf/phpinfo.php" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/phpinfo.php /data/www/default/"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/phpinfo.php" /data/www/default/
     fi
 
     _info "Apache configuration completed"
@@ -864,13 +854,13 @@ install_apache() {
 install_phpmyadmin() {
     local db_pass="$1"
 
-    _error_detect "wget -qO pma.tar.gz https://dl.lamp.sh/files/pma.tar.gz"
-    _error_detect "tar zxf pma.tar.gz -C /data/www/default/"
-    _error_detect "rm -f pma.tar.gz"
+    _error_detect wget -qO pma.tar.gz https://dl.lamp.sh/files/pma.tar.gz
+    _error_detect tar zxf pma.tar.gz -C /data/www/default/
+    _error_detect rm -f pma.tar.gz
 
-    # Import phpMyAdmin tables
+    # Import phpMyAdmin tables (MYSQL_PWD keeps the password out of the process list)
     if [[ -f "/data/www/default/pma/sql/create_tables.sql" ]]; then
-        /usr/bin/mariadb -uroot -p"${db_pass}" 2>/dev/null < /data/www/default/pma/sql/create_tables.sql || \
+        MYSQL_PWD="${db_pass}" /usr/bin/mariadb -uroot 2>/dev/null < /data/www/default/pma/sql/create_tables.sql || \
             _warn "Failed to import phpMyAdmin tables"
     fi
 
@@ -886,21 +876,21 @@ install_mariadb() {
     local -n cnf_path_ref="$2"
 
     _info "Setting up MariaDB repository"
-    _error_detect "curl -sLo mariadb_repo_setup.sh https://dl.lamp.sh/files/mariadb_repo_setup.sh"
-    _error_detect "chmod +x mariadb_repo_setup.sh"
+    _error_detect curl -fsLo mariadb_repo_setup.sh https://dl.lamp.sh/files/mariadb_repo_setup.sh
+    _error_detect chmod +x mariadb_repo_setup.sh
 
     # Fix crypto policy for RHEL 10
-    if get_rhelversion 10 && _exists "update-crypto-policies"; then
-        _error_detect "update-crypto-policies --set LEGACY"
+    if [[ "${rhel_ver}" == "10" ]] && _exists "update-crypto-policies"; then
+        _error_detect update-crypto-policies --set LEGACY
     fi
 
     _info "Executing: ./mariadb_repo_setup.sh --mariadb-server-version=mariadb-${mariadb_ver}"
-    ./mariadb_repo_setup.sh --mariadb-server-version="mariadb-${mariadb_ver}" &>/dev/null || \
-        _warn "MariaDB repo setup may have issues"
-    _error_detect "rm -f mariadb_repo_setup.sh"
+    ./mariadb_repo_setup.sh --mariadb-server-version="mariadb-${mariadb_ver}" >>"${LOG_FILE}" 2>&1 || \
+        _error "MariaDB repository setup failed"
+    _error_detect rm -f mariadb_repo_setup.sh
 
     if _check_sys rhel; then
-        _error_detect "dnf config-manager --disable mariadb-maxscale"
+        _error_detect dnf config-manager --disable mariadb-maxscale
         install_packages "MariaDB-common" "MariaDB-server" "MariaDB-client" "MariaDB-shared" "MariaDB-backup"
         cnf_path_ref="/etc/my.cnf.d/server.cnf"
     elif _check_sys debian || _check_sys ubuntu; then
@@ -926,10 +916,7 @@ install_php() {
     local -n php_fpm_ref="$4"
     local -n sock_location_ref="$5"
 
-    local is_rhel="false"
-
-    if _check_sys rhel; then
-        is_rhel="true"
+    if [[ "${is_rhel}" == "true" ]]; then
         php_conf_ref="/etc/php-fpm.d/www.conf"
         php_ini_ref="/etc/php.ini"
         php_fpm_ref="php-fpm"
@@ -946,21 +933,19 @@ install_php() {
 
     _info "PHP installation completed"
 
-    configure_php_settings "${php_conf_ref}" "${php_ini_ref}" "${sock_location_ref}" "${is_rhel}"
+    configure_php_settings "${php_conf_ref}" "${php_ini_ref}" "${sock_location_ref}"
 }
 
 #==============================================================================
 # Permissions Setup
 #==============================================================================
 set_permissions() {
-    local is_rhel="$1"
-
     if [[ "${is_rhel}" == "true" ]]; then
-        _error_detect "chown -R apache:apache /data/www /data/wwwlog"
-        _error_detect "chown root:apache /var/lib/php/{session,wsdlcache,opcache}"
+        _error_detect chown -R apache:apache /data/www /data/wwwlog
+        _error_detect chown root:apache /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
     else
-        _error_detect "chown -R www-data:www-data /data/www /data/wwwlog"
-        _error_detect "chown root:www-data /var/lib/php/{session,wsdlcache,opcache}"
+        _error_detect chown -R www-data:www-data /data/www /data/wwwlog
+        _error_detect chown root:www-data /var/lib/php/session /var/lib/php/wsdlcache /var/lib/php/opcache
     fi
 }
 
@@ -1003,10 +988,15 @@ _show_banner() {
 _check_os_support() {
     local supported="false"
     is_rhel="false"
+    rhel_ver=""
 
     if _check_sys rhel; then
         for ver in 8 9 10; do
-            get_rhelversion "${ver}" && supported="true" && break
+            if get_rhelversion "${ver}"; then
+                rhel_ver="${ver}"
+                supported="true"
+                break
+            fi
         done
         is_rhel="true"
     fi
@@ -1058,12 +1048,10 @@ _run_system_init() {
 
 # Phase 7: Install LAMP stack
 _install_lamp_stack() {
-    local is_rhel="$1"
-
     _info "Starting LAMP (Linux + Apache + MariaDB + PHP) installation"
 
     # Install Apache
-    install_apache "${is_rhel}"
+    install_apache
 
     # Install MariaDB
     local mariadb_cnf
@@ -1078,12 +1066,11 @@ _install_lamp_stack() {
     # Install phpMyAdmin
     install_phpmyadmin "${db_pass}"
 
-    # Install PHP
-    local php_conf php_ini php_fpm sock_location
+    # Install PHP (sets php_conf/php_ini/php_fpm/sock_location globals via namerefs)
     install_php "${php_ver}" php_conf php_ini php_fpm sock_location
 
     # Set permissions
-    set_permissions "${is_rhel}"
+    set_permissions
 }
 
 # Phase 8: Install lamp helper
@@ -1091,42 +1078,35 @@ _install_lamp_helper() {
 
     # Install lamp helper script
     if [[ -f "${SCRIPT_DIR}/conf/lamp" ]]; then
-        _error_detect "cp -f ${SCRIPT_DIR}/conf/lamp /usr/bin/"
-        _error_detect "chmod +x /usr/bin/lamp"
+        _error_detect cp -f "${SCRIPT_DIR}/conf/lamp" /usr/bin/
+        _error_detect chmod +x /usr/bin/lamp
     fi
 }
 
 # Phase 9: Start and enable services
 _start_and_enable_services() {
-    local is_rhel="$1"
-    local php_fpm="$2"
-    _error_detect "systemctl daemon-reload"
-    _error_detect "systemctl start ${php_fpm}"
-    manage_apache_service "start" "${is_rhel}"
+    _error_detect systemctl daemon-reload
+    _error_detect systemctl start "${php_fpm}"
+    manage_apache_service "start"
     sleep 3
-    _error_detect "systemctl restart ${php_fpm}"
-    _error_detect "systemctl restart mariadb"
-    manage_apache_service "restart" "${is_rhel}"
+    _error_detect systemctl restart "${php_fpm}"
+    _error_detect systemctl restart mariadb
+    manage_apache_service "restart"
     sleep 1
     # Enable services
-    _error_detect "systemctl enable mariadb"
-    _error_detect "systemctl enable ${php_fpm}"
-    manage_apache_service "enable" "${is_rhel}"
-    # Clean up
-    pkill -9 gpg-agent 2>/dev/null || true
+    _error_detect systemctl enable mariadb
+    _error_detect systemctl enable "${php_fpm}"
+    manage_apache_service "enable"
 }
 
 # Phase 10: Show final status
 _show_final_status() {
-    local is_rhel="$1"
-    local php_fpm="$2"
-
     echo
     _info "systemctl --no-pager -l status mariadb"
-    systemctl --no-pager -l status mariadb || true
+    systemctl --no-pager -l status mariadb
     _info "systemctl --no-pager -l status ${php_fpm}"
-    systemctl --no-pager -l status "${php_fpm}" || true
-    manage_apache_service "status" "${is_rhel}"
+    systemctl --no-pager -l status "${php_fpm}"
+    manage_apache_service "status"
 
     echo
     _info "netstat -nxtulpe"
@@ -1153,13 +1133,13 @@ main() {
     # Phase 6: Run system initialization
     _run_system_init
     # Phase 7: Install LAMP stack
-    _install_lamp_stack "${is_rhel}"
+    _install_lamp_stack
     # Phase 8: Install lamp helper
     _install_lamp_helper
     # Phase 9: Start and enable services
-    _start_and_enable_services "${is_rhel}" "${php_fpm}"
+    _start_and_enable_services
     # Phase 10: Show final status
-    _show_final_status "${is_rhel}" "${php_fpm}"
+    _show_final_status
 }
 
 # Run main function
